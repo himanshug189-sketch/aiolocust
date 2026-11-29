@@ -182,33 +182,40 @@ async def test_websocket_example_bad_host(http_server):
 
 async def test_dns_and_connect_metrics(http_server):
     duration = 1 + WINDOWS_DELAY * 5
-    proc = await exec(
-        f"aiolocust -d {duration} -i 1 -H http://localhost:8081 --connection-timings",
-        env={
-            "OTEL_TRACES_EXPORTER": "none",
-            "OTEL_METRICS_EXPORTER": "console",
-            "OTEL_LOGS_EXPORTER": "none",
-            **os.environ,
-        },
-    )
-    try:
-        stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=5)
-    except TimeoutError:
-        proc.kill()
-        stdout, stderr = await proc.communicate()
-        err = stderr.decode(errors="replace")
-        print(err)
-        output = stdout.decode(errors="replace")
-        print(output)
-        raise AssertionError("process never terminated") from None
-    else:
+
+    with TemporaryDirectory() as tmp_dir:
+        locustfile = os.path.join(tmp_dir, "locustfile.py")
+        with open(locustfile, "w") as f:
+            f.write("""
+async def run(user):
+    async with user.client.get("/") as resp:
+        await resp.read()
+""")
+
+        proc = await exec(
+            f"aiolocust {locustfile} -d {duration} -i 1 -H http://localhost:8081 --connection-timings",
+            env={
+                "OTEL_TRACES_EXPORTER": "none",
+                "OTEL_METRICS_EXPORTER": "console",
+                "OTEL_LOGS_EXPORTER": "none",
+                **os.environ,
+            },
+        )
+        try:
+            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=5)
+        except TimeoutError:
+            proc.kill()
+            stdout, stderr = await proc.communicate()
+            print(stderr.decode(errors="replace"))
+            print(stdout.decode(errors="replace"))
+            raise AssertionError("process never terminated") from None
+
         err = stderr.decode(errors="replace")
         assert "Shutting down" in err
+
         output = stdout.decode(errors="replace")
         print(output)
         assert "locust.client.duration" in output
-        # we want to test this, but since there's no dns lookup made for localhost, it doesn't actually work right now
-        # assert "dns.lookup.duration" in output
         assert "locust.client.connection.create.duration" in output
         assert await proc.wait() == 0
 

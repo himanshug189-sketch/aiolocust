@@ -47,7 +47,7 @@ async def dns_start(session, ctx, params):  # noqa: ARG001
 
 async def dns_end(session, ctx, params):  # noqa: ARG001
     elapsed = perf_counter() - ctx.dns_start
-    connection_histogram.record(elapsed)
+    dns_histogram.record(elapsed)
 
 
 async def connection_create_start(session, ctx, params):  # noqa: ARG001
