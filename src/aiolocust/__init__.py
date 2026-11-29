@@ -5,6 +5,7 @@ import threading
 from abc import ABC, abstractmethod
 from collections.abc import AsyncGenerator, Callable
 from collections.abc import Coroutine as AbcCoroutine
+from concurrent.futures import Future
 from contextlib import asynccontextmanager
 from functools import wraps
 from importlib.metadata import version
@@ -31,7 +32,7 @@ class User(ABC):
     def __init__(self, runner: Runner | None = None) -> None:
         if runner and runner.host:
             self.host = runner.host
-        self.runner: Runner = runner  # pyright: ignore[reportAttributeAccessIssue] # always set outside of unit testing
+        self.runner: Runner | None = runner
         self.running = True
 
     @abstractmethod
@@ -52,6 +53,9 @@ class _LimiterPortal:
     def __init__(self, rate: Rate) -> None:
         self._loop = asyncio.new_event_loop()
         self._ready = threading.Event()
+        self._pending_lock = threading.Lock()
+        self._pending: set[Future[bool]] = set()
+        self._shutdown_requested = False
         self._timer_resolution_requested = False
         self._winmm: Any = getattr(ctypes, "windll").winmm if sys.platform == "win32" else None
         if self._winmm is not None:
@@ -71,7 +75,6 @@ class _LimiterPortal:
             StateBucket([rate], algorithm=TokenBucket()),
             buffer_ms=1,  # The default retry buffer is 50 ms, which throttles high rates.
         )
-        self._shutdown = asyncio.Event()
         self._ready.set()
         self._loop.run_forever()
 
@@ -81,27 +84,26 @@ class _LimiterPortal:
                 if self._winmm is not None and not self._timer_resolution_requested:
                     # Windows asyncio timers need 1ms resolution to sustain high-rate permits.
                     self._timer_resolution_requested = self._winmm.timeBeginPeriod(1) == 0
-        future = asyncio.run_coroutine_threadsafe(self._acquire(), self._loop)
-        return await asyncio.shield(asyncio.wrap_future(future))
+        with self._pending_lock:
+            if self._shutdown_requested:
+                return False
+            future = asyncio.run_coroutine_threadsafe(self._acquire(), self._loop)
+            self._pending.add(future)
+
+        try:
+            return await asyncio.wrap_future(future)
+        except asyncio.CancelledError:
+            task = asyncio.current_task()
+            if task is not None and task.cancelling():
+                future.cancel()
+                raise
+            return False
+        finally:
+            with self._pending_lock:
+                self._pending.discard(future)
 
     async def _acquire(self) -> bool:
-        # we race these two tasks against eachother to avoid waiting for try_aquire_async
-        # during shutdown, because that will take a long time if there are a lot of queued iterations
-        acquire = asyncio.create_task(self._limiter.try_acquire_async("global"))
-        shutdown = asyncio.create_task(self._shutdown.wait())
-        done, _ = await asyncio.wait(
-            {acquire, shutdown},
-            return_when=asyncio.FIRST_COMPLETED,
-        )
-
-        if shutdown in done:
-            acquire.cancel()
-            await asyncio.gather(acquire, return_exceptions=True)
-            return False
-
-        shutdown.cancel()
-        await asyncio.gather(shutdown, return_exceptions=True)
-        return acquire.result()
+        return await self._limiter.try_acquire_async("global")
 
     def request_shutdown(self) -> None:
         if self._winmm is not None:
@@ -111,7 +113,12 @@ class _LimiterPortal:
                     winmm.timeEndPeriod(1)
                     self._timer_resolution_requested = False
                 self._winmm = None
-        self._loop.call_soon_threadsafe(self._shutdown.set)
+        with self._pending_lock:
+            self._shutdown_requested = True
+            pending = tuple(self._pending)
+
+        for future in pending:
+            future.cancel()
 
     def close(self) -> None:
         self._loop.call_soon_threadsafe(self._loop.stop)
@@ -131,9 +138,25 @@ def rate_limit(rate: int, duration: int | Duration = Duration.SECOND, burst: int
     ) -> Callable[Concatenate[UserT, P], AbcCoroutine[Any, Any, R | None]]:
         @wraps(func)
         async def wrapper(self: UserT, *args: P.args, **kwargs: P.kwargs) -> R | None:
-            if await limiter.acquire() and self.running:
+            if not self.running:
+                if self.runner is not None and not self.runner.running:
+                    limiter.request_shutdown()
+                return None
+
+            if self.runner is not None:
+                registered = getattr(self, "_rate_limit_shutdown_limiters", None)
+                if registered is None:
+                    registered = set()
+                    setattr(self, "_rate_limit_shutdown_limiters", registered)
+
+                if limiter not in registered:
+                    registered.add(limiter)
+                    self.runner.add_shutdown_callback(limiter.request_shutdown)
+
+            acquired = await limiter.acquire()
+
+            if acquired and self.running:
                 return await func(self, *args, **kwargs)
-            limiter.request_shutdown()  # this will stop any concurrent aquire calls
 
         return wrapper
 

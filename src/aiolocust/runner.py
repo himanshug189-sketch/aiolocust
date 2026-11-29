@@ -10,6 +10,7 @@ import sys
 import threading
 import time
 import warnings
+from collections.abc import Callable
 from concurrent.futures import TimeoutError as FutureTimeoutError
 from datetime import datetime
 from pathlib import Path
@@ -152,6 +153,7 @@ class Runner:
         self.running = False
         self._shutdown_lock = threading.Lock()
         self._shutdown_started = False
+        self._shutdown_callbacks: set[Callable[[], None]] = set()
         self._shutdown_waiters: set[asyncio.Future[None]] = set()
         self.start_time = 0.0
         configure_telemetry()
@@ -229,11 +231,24 @@ class Runner:
 
         with self._shutdown_lock:
             self.running = False
+            callbacks = tuple(self._shutdown_callbacks)
 
         for user in list(self.running_users):
             user.running = False
 
+        for callback in callbacks:
+            callback()
+
         self._notify_shutdown_waiters()
+
+    def add_shutdown_callback(self, callback: Callable[[], None]) -> None:
+        with self._shutdown_lock:
+            stopped = not self.running
+            if not stopped:
+                self._shutdown_callbacks.add(callback)
+
+        if stopped:
+            callback()
 
     def _notify_shutdown_waiters(self) -> None:
         with self._shutdown_lock:
