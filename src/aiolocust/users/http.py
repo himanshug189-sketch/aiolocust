@@ -33,6 +33,9 @@ connection_histogram = meter.create_histogram(
     unit="s",
     description="Connection setup time (including DNS and TLS)",
 )
+bytes_downloaded_counter = meter.create_counter(
+    "http.client.response.body.size", unit="By", description="Number of bytes downloaded"
+)
 
 
 async def dns_start(session, ctx, params):  # noqa: ARG001
@@ -163,6 +166,7 @@ class LocustRequestContextManager(_RequestContextManager):
         else:
             self.span.set_attribute("http.url", str(super()._resp.url))
             self._resp.bytes = await self._resp.read()
+            bytes_downloaded_counter.add(len(self._resp.bytes))
             duration_ns = time.perf_counter_ns() - self.start_counter
             self.end_time = self.start_time + duration_ns
         self._resp.span = self.span
