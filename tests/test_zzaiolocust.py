@@ -216,7 +216,7 @@ async def run(user):
         output = stdout.decode(errors="replace")
         print(output)
         assert "locust.client.duration" in output
-        assert "locust.client.bytes" in output
+        assert "http.client.response.body.size" in output
         assert "locust.client.connection.create.duration" in output
         assert await proc.wait() == 0
 
