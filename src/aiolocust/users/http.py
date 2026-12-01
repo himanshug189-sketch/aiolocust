@@ -9,7 +9,13 @@ from types import TracebackType
 from typing import TYPE_CHECKING, Any
 
 import aiohttp
-from aiohttp import ClientConnectorError, ClientError, ClientResponse, ClientResponseError, ClientSession
+from aiohttp import (
+    ClientConnectorError,
+    ClientResponse,
+    ClientResponseError,
+    ClientSession,
+    ServerConnectionError,
+)
 from aiohttp.client import _RequestContextManager
 from opentelemetry import context, metrics, trace
 from opentelemetry.context import Context, Token  # type: ignore # Token exists, I promise
@@ -149,7 +155,7 @@ class LocustRequestContextManager(_RequestContextManager):
         self._token = context.attach(ctx)
         try:
             await super().__aenter__()
-        except ClientError as e:
+        except (ClientConnectorError, ClientResponseError, TimeoutError, ServerConnectionError) as e:
             if request_info := getattr(e, "request_info", None):
                 url = str(request_info.url)
             else:
