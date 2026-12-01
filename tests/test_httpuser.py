@@ -1,4 +1,6 @@
 import asyncio
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import aiohttp
 import pytest
@@ -48,3 +50,24 @@ async def test_kwargs_forwarded_to_session(httpserver: HTTPServer):
 
     with pytest.raises(asyncio.TimeoutError):
         await user_loop(TimeoutUser())
+
+
+async def test_dns_duration_recorded_in_dns_histogram(monkeypatch):
+    from aiolocust.users import http
+
+    dns_histogram = Mock()
+    connection_histogram = Mock()
+
+    monkeypatch.setattr(http, "dns_histogram", dns_histogram)
+    monkeypatch.setattr(http, "connection_histogram", connection_histogram)
+
+    timestamps = iter([10.0, 10.25])
+    monkeypatch.setattr(http, "perf_counter", lambda: next(timestamps))
+
+    ctx = SimpleNamespace()
+
+    await http.dns_start(None, ctx, None)
+    await http.dns_end(None, ctx, None)
+
+    dns_histogram.record.assert_called_once_with(0.25)
+    connection_histogram.record.assert_not_called()
