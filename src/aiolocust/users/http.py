@@ -9,7 +9,13 @@ from types import TracebackType
 from typing import TYPE_CHECKING, Any
 
 import aiohttp
-from aiohttp import ClientConnectorError, ClientError, ClientResponse, ClientResponseError, ClientSession
+from aiohttp import (
+    ClientConnectorError,
+    ClientResponse,
+    ClientResponseError,
+    ClientSession,
+    ServerConnectionError,
+)
 from aiohttp.client import _RequestContextManager
 from opentelemetry import context, metrics, trace
 from opentelemetry.context import Context, Token  # type: ignore # Token exists, I promise
@@ -32,6 +38,9 @@ connection_histogram = meter.create_histogram(
     "locust.client.connection.create.duration",
     unit="s",
     description="Connection setup time (including DNS and TLS)",
+)
+bytes_downloaded_counter = meter.create_counter(
+    "http.client.response.body.size", unit="By", description="Number of bytes downloaded"
 )
 
 
@@ -146,7 +155,7 @@ class LocustRequestContextManager(_RequestContextManager):
         self._token = context.attach(ctx)
         try:
             await super().__aenter__()
-        except ClientError as e:
+        except (ClientConnectorError, ClientResponseError, TimeoutError, ServerConnectionError) as e:
             if request_info := getattr(e, "request_info", None):
                 url = str(request_info.url)
             else:
@@ -163,6 +172,7 @@ class LocustRequestContextManager(_RequestContextManager):
         else:
             self.span.set_attribute("http.url", str(super()._resp.url))
             self._resp.bytes = await self._resp.read()
+            bytes_downloaded_counter.add(len(self._resp.bytes))
             duration_ns = time.perf_counter_ns() - self.start_counter
             self.end_time = self.start_time + duration_ns
         self._resp.span = self.span
