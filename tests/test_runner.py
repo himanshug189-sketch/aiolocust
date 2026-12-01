@@ -456,52 +456,42 @@ def test_cancelling_limiter_acquisition_cleans_up_background_task():
     asyncio.run(scenario())
 
 
-def test_caller_cancellation_is_not_swallowed_during_limiter_shutdown():
+def test_rate_limiter_acquisition_stops_when_runner_shuts_down():
+    class TestUser(User):
+        async def run(self):
+            pass
+
     async def scenario():
+        runner = Runner([TestUser], user_count=0)
+        runner.running = True
         limiter = _LimiterPortal(Rate(1, Duration.MINUTE, burst=1))
+
         try:
-            assert await limiter.acquire()
-            task = asyncio.create_task(limiter.acquire())
+            assert await limiter.acquire(runner)
+
+            task = asyncio.create_task(limiter.acquire(runner))
             pending = False
 
             for _ in range(100):
-                with limiter._pending_lock:
-                    pending = bool(limiter._pending)
+                with runner._shutdown_lock:
+                    pending = bool(runner._shutdown_waiters)
                 if pending:
                     break
                 await asyncio.sleep(0.01)
 
             assert pending
-            task.cancel()
-            limiter.request_shutdown()
+            await runner.shutdown("test shutdown")
 
-            with pytest.raises(asyncio.CancelledError):
-                await task
-
-            async def has_pending_acquisition():
-                for background_task in asyncio.all_tasks():
-                    coro = background_task.get_coro()
-                    if coro is not None and coro.__qualname__ == "_LimiterPortal._acquire":
-                        return True
-                return False
-
-            for _ in range(100):
-                future = asyncio.run_coroutine_threadsafe(has_pending_acquisition(), limiter._loop)
-                if not await asyncio.wrap_future(future):
-                    break
-                await asyncio.sleep(0.01)
-
-            assert not await asyncio.wrap_future(
-                asyncio.run_coroutine_threadsafe(has_pending_acquisition(), limiter._loop)
-            )
+            assert await asyncio.wait_for(task, timeout=1) is False
+            assert not runner._shutdown_waiters
         finally:
-            limiter.request_shutdown()
+            runner.forced_shutdown_timer.cancel()
             limiter.close()
 
     asyncio.run(scenario())
 
 
-def test_cancelling_rate_limited_user_keeps_shutdown_callback():
+def test_cancelling_rate_limited_user_cleans_up_shutdown_waiter():
     class TestUser(User):
         @rate_limit(1, duration=60)
         async def run(self):
@@ -516,16 +506,25 @@ def test_cancelling_rate_limited_user_keeps_shutdown_callback():
         await user.run()
         await user.run()
 
-        assert len(runner._shutdown_callbacks) == 1
+        assert not runner._shutdown_waiters
 
         task = asyncio.create_task(user.run())
-        await asyncio.sleep(0.05)
+        pending = False
+
+        for _ in range(100):
+            with runner._shutdown_lock:
+                pending = bool(runner._shutdown_waiters)
+            if pending:
+                break
+            await asyncio.sleep(0.01)
+
+        assert pending
         task.cancel()
 
         with pytest.raises(asyncio.CancelledError):
             await task
 
-        assert len(runner._shutdown_callbacks) == 1
+        assert not runner._shutdown_waiters
 
     asyncio.run(scenario())
 
