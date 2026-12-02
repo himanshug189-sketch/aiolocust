@@ -188,7 +188,7 @@ async def test_dns_and_connect_metrics(http_server):
         with open(locustfile, "w") as f:
             f.write("""
 async def run(user):
-    async with user.client.get("/") as resp:
+    async with user.client.post("/", json={"foo": "bar"}) as resp:
         await resp.read()
 """)
 
