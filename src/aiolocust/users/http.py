@@ -40,7 +40,10 @@ connection_histogram = meter.create_histogram(
     description="Connection setup time (including DNS and TLS)",
 )
 bytes_downloaded_counter = meter.create_counter(
-    "http.client.response.body.size", unit="By", description="Number of bytes downloaded"
+    "http.client.response.body.size", unit="By", description="Number of body bytes downloaded"
+)
+bytes_uploaded_counter = meter.create_counter(
+    "http.client.request.body.size", unit="By", description="Number of body bytes uploaded (from Content-Length header)"
 )
 
 
@@ -172,7 +175,10 @@ class LocustRequestContextManager(_RequestContextManager):
         else:
             self.span.set_attribute("http.url", str(super()._resp.url))
             self._resp.bytes = await self._resp.read()
-            bytes_downloaded_counter.add(len(self._resp.bytes))
+            bytes_downloaded_counter.add(len(self._resp.bytes), {"name": self.name or self.method})
+            # Track request body size from Content-Length header
+            if content_length := super()._resp.request_info.headers.get("Content-Length"):
+                bytes_uploaded_counter.add(int(content_length), {"name": self.name or self.method})
             duration_ns = time.perf_counter_ns() - self.start_counter
             self.end_time = self.start_time + duration_ns
         self._resp.span = self.span

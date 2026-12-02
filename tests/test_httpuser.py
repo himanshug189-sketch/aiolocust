@@ -71,3 +71,29 @@ async def test_dns_duration_recorded_in_dns_histogram(monkeypatch):
 
     dns_histogram.record.assert_called_once_with(0.25)
     connection_histogram.record.assert_not_called()
+
+
+async def test_bytes_counters_recorded(monkeypatch, httpserver: HTTPServer):
+    """Test that both bytes_downloaded_counter and bytes_uploaded_counter are recorded."""
+    from aiolocust.users import http
+
+    bytes_downloaded_counter = Mock()
+    bytes_uploaded_counter = Mock()
+
+    monkeypatch.setattr(http, "bytes_downloaded_counter", bytes_downloaded_counter)
+    monkeypatch.setattr(http, "bytes_uploaded_counter", bytes_uploaded_counter)
+
+    response_body = "Hello, World!"
+    httpserver.expect_request("/").respond_with_data(response_body)
+
+    class BasicUser(HttpUser):
+        async def run(self):
+            async with self.client.post(httpserver.url_for("/"), data="test body") as resp:
+                assert resp.status == 200
+
+    await user_loop(BasicUser())
+
+    # Verify bytes_downloaded_counter was called with response body size
+    bytes_downloaded_counter.add.assert_called_once_with(len(response_body), {"name": "POST"})
+    # Verify bytes_uploaded_counter was called with request body size
+    bytes_uploaded_counter.add.assert_called_once_with(len("test body"), {"name": "POST"})
