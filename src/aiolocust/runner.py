@@ -365,7 +365,7 @@ class Runner:
                 self.stages, elapsed, stage_index
             )
             if new_user_count is None:
-                await self.shutdown(f"target duration elapsed after {elapsed:.2f}s")
+                await self.shutdown(f"target duration elapsed after {elapsed:.1f}s")
                 break
             if reset_stats:
                 logger.info("Resetting stats")
