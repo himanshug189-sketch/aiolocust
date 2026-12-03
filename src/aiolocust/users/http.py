@@ -171,6 +171,7 @@ class LocustRequestContextManager(_RequestContextManager):
                 self.span.set_attribute("http.status", e.status)
             duration_ns = time.perf_counter_ns() - self.start_counter
             self.span.end(self.start_time + duration_ns)
+            context.detach(self._token)
             raise
         else:
             self.span.set_attribute("http.url", str(super()._resp.url))

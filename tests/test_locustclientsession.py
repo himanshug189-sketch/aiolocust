@@ -5,6 +5,7 @@ import aiohttp
 import pytest
 from aiohttp import ClientConnectorError, WSMsgType, web
 from aiohttp.client_exceptions import ClientResponseError
+from opentelemetry import context, trace
 from pytest_httpserver import HTTPServer
 
 from aiolocust import events
@@ -73,6 +74,22 @@ async def test_hard_fails_raise_and_log():
     r = requests[0]
     assert isinstance(r.error, str)
     assert r.error.startswith("aiohttp.client_exceptions.ClientConnectorError")
+
+
+async def test_failed_request_restores_parent_trace_context():
+    parent_span = trace.get_tracer("aiolocust.tests").start_span("parent")
+    token = context.attach(trace.set_span_in_context(parent_span))
+
+    try:
+        async with LocustClientSession() as client:
+            with pytest.raises(ClientConnectorError):
+                async with client.get("http://localhost:6666"):
+                    pass
+
+        assert trace.get_current_span() is parent_span
+    finally:
+        context.detach(token)
+        parent_span.end()
 
 
 async def test_timeout(httpserver: HTTPServer):
@@ -146,7 +163,7 @@ async def test_assert(httpserver: HTTPServer):
     assert "Intentionally failed assert" in r.error  # assertion error overwrites the HTTP 500 error
 
 
-async def test_handler(httpserver: HTTPServer):
+async def test_handler(httpserver: HTTPServer, http_server):
     httpserver.expect_request("/").respond_with_data("")
 
     async def _(client: LocustClientSession):
