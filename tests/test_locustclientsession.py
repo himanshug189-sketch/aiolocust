@@ -3,14 +3,14 @@ from dataclasses import dataclass
 
 import aiohttp
 import pytest
-from aiohttp import ClientConnectorError, WSMsgType, web
+from aiohttp import ClientConnectorError, ClientPayloadError, WSMsgType, web
 from aiohttp.client_exceptions import ClientResponseError
 from opentelemetry import context, trace
 from pytest_httpserver import HTTPServer
 
 from aiolocust import events
 from aiolocust.otel import configure_telemetry
-from aiolocust.users.http import LocustClientSession
+from aiolocust.users.http import LocustClientSession, LocustResponse
 
 
 @dataclass(slots=True)
@@ -246,3 +246,31 @@ async def websocket_handler(request):
 
 #     async with LocustClientSession() as client:
 #         await _(client)
+
+
+async def test_response_body_read_failure_restores_trace_context(
+    httpserver: HTTPServer, monkeypatch: pytest.MonkeyPatch
+):
+    httpserver.expect_request("/").respond_with_data("response")
+
+    async def fail_read(self):
+        raise ClientPayloadError("simulated response body read failure")
+
+    monkeypatch.setattr(LocustResponse, "read", fail_read)
+
+    parent_span = trace.get_tracer("aiolocust.tests").start_span("parent")
+    token = context.attach(trace.set_span_in_context(parent_span))
+
+    try:
+        async with LocustClientSession() as client:
+            request = client.get(httpserver.url_for("/"))
+
+            with pytest.raises(ClientPayloadError):
+                async with request:
+                    pass
+
+            assert not request.span.is_recording()
+            assert trace.get_current_span() == parent_span
+    finally:
+        context.detach(token)
+        parent_span.end()
