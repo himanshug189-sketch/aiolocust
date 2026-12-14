@@ -177,14 +177,23 @@ class LocustRequestContextManager(_RequestContextManager):
             context.detach(self._token)
             raise
         else:
-            self.span.set_attribute("http.url", str(super()._resp.url))
-            self._resp.bytes = await self._resp.read()
-            bytes_downloaded_counter.add(len(self._resp.bytes), {"name": self.name or self.method})
-            # Track request body size from Content-Length header
-            if content_length := super()._resp.request_info.headers.get("Content-Length"):
-                bytes_uploaded_counter.add(int(content_length), {"name": self.name or self.method})
-            duration_ns = time.perf_counter_ns() - self.start_counter
-            self.end_time = self.start_time + duration_ns
+            try:
+                self.span.set_attribute("http.url", str(super()._resp.url))
+                self._resp.bytes = await self._resp.read()
+                bytes_downloaded_counter.add(len(self._resp.bytes), {"name": self.name or self.method})
+                # Track request body size from Content-Length header
+                if content_length := super()._resp.request_info.headers.get("Content-Length"):
+                    bytes_uploaded_counter.add(int(content_length), {"name": self.name or self.method})
+                duration_ns = time.perf_counter_ns() - self.start_counter
+                self.end_time = self.start_time + duration_ns
+            except BaseException as e:
+                self.span.record_exception(e)
+                self.span.set_status(StatusCode.ERROR, str(e) or e.__class__.__name__)
+                self.span.set_attribute("error.type", e.__class__.__name__)
+                duration_ns = time.perf_counter_ns() - self.start_counter
+                self.span.end(self.start_time + duration_ns)
+                context.detach(self._token)
+                raise
         self._resp.span = self.span
         return self._resp
 
