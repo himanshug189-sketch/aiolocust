@@ -31,7 +31,7 @@ class User(ABC):
     def __init__(self, runner: Runner | None = None) -> None:
         if runner and runner.host:
             self.host = runner.host
-        self.runner: Runner | None = runner
+        self.runner: Runner = runner  # pyright: ignore[reportAttributeAccessIssue] # always set outside of unit testing
         self.running = True
 
     @abstractmethod
