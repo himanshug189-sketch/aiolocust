@@ -52,7 +52,6 @@ class _LimiterPortal:
     def __init__(self, rate: Rate) -> None:
         self._loop = asyncio.new_event_loop()
         self._ready = threading.Event()
-        self._timer_resolution_requested = False
         self._winmm: Any = getattr(ctypes, "windll").winmm if sys.platform == "win32" else None
         if self._winmm is not None:
             self._timer_resolution_lock = threading.Lock()
@@ -71,47 +70,57 @@ class _LimiterPortal:
             StateBucket([rate], algorithm=TokenBucket()),
             buffer_ms=1,  # The default retry buffer is 50 ms, which throttles high rates.
         )
-        self._shutdown = asyncio.Event()
         self._ready.set()
         self._loop.run_forever()
 
-    async def acquire(self):
+    async def acquire(self, runner: Runner | None = None) -> bool:
+        timer_resolution_requested = False
         if self._winmm is not None:
             with self._timer_resolution_lock:
-                if self._winmm is not None and not self._timer_resolution_requested:
-                    # Windows asyncio timers need 1ms resolution to sustain high-rate permits.
-                    self._timer_resolution_requested = self._winmm.timeBeginPeriod(1) == 0
-        future = asyncio.run_coroutine_threadsafe(self._acquire(), self._loop)
-        return await asyncio.shield(asyncio.wrap_future(future))
+                timer_resolution_requested = self._winmm.timeBeginPeriod(1) == 0
 
-    async def _acquire(self) -> bool:
-        # we race these two tasks against eachother to avoid waiting for try_aquire_async
-        # during shutdown, because that will take a long time if there are a lot of queued iterations
+        cleanup_done = threading.Event()
+        acquire_started = threading.Event()
+        future = asyncio.run_coroutine_threadsafe(self._acquire(runner, cleanup_done, acquire_started), self._loop)
+        try:
+            try:
+                return await asyncio.shield(asyncio.wrap_future(future))
+            except asyncio.CancelledError:
+                await asyncio.shield(asyncio.get_running_loop().run_in_executor(None, acquire_started.wait))
+                future.cancel()
+                await asyncio.shield(asyncio.get_running_loop().run_in_executor(None, cleanup_done.wait))
+                raise
+        finally:
+            if timer_resolution_requested and self._winmm is not None:
+                with self._timer_resolution_lock:
+                    self._winmm.timeEndPeriod(1)
+
+    async def _acquire(
+        self,
+        runner: Runner | None,
+        cleanup_done: threading.Event,
+        acquire_started: threading.Event,
+    ) -> bool:
+        acquire_started.set()
         acquire = asyncio.create_task(self._limiter.try_acquire_async("global"))
-        shutdown = asyncio.create_task(self._shutdown.wait())
-        done, _ = await asyncio.wait(
-            {acquire, shutdown},
-            return_when=asyncio.FIRST_COMPLETED,
-        )
+        tasks: list[asyncio.Task[Any]] = [acquire]
+        shutdown = None
 
-        if shutdown in done:
-            acquire.cancel()
-            await asyncio.gather(acquire, return_exceptions=True)
-            return False
+        if runner is not None:
+            shutdown = asyncio.create_task(runner.wait_for_shutdown())
+            tasks.append(shutdown)
 
-        shutdown.cancel()
-        await asyncio.gather(shutdown, return_exceptions=True)
-        return acquire.result()
-
-    def request_shutdown(self) -> None:
-        if self._winmm is not None:
-            with self._timer_resolution_lock:
-                winmm = self._winmm
-                if winmm is not None and self._timer_resolution_requested:
-                    winmm.timeEndPeriod(1)
-                    self._timer_resolution_requested = False
-                self._winmm = None
-        self._loop.call_soon_threadsafe(self._shutdown.set)
+        try:
+            await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            if shutdown is not None and shutdown.done():
+                return False
+            return acquire.result()
+        finally:
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            cleanup_done.set()
 
     def close(self) -> None:
         self._loop.call_soon_threadsafe(self._loop.stop)
@@ -131,9 +140,13 @@ def rate_limit(rate: int, duration: int | Duration = Duration.SECOND, burst: int
     ) -> Callable[Concatenate[UserT, P], AbcCoroutine[Any, Any, R | None]]:
         @wraps(func)
         async def wrapper(self: UserT, *args: P.args, **kwargs: P.kwargs) -> R | None:
-            if await limiter.acquire() and self.running:
+            if not self.running:
+                return None
+
+            acquired = await limiter.acquire(self.runner)
+
+            if acquired and self.running:
                 return await func(self, *args, **kwargs)
-            limiter.request_shutdown()  # this will stop any concurrent aquire calls
 
         return wrapper
 

@@ -249,6 +249,8 @@ class Runner:
     async def wait_for_shutdown(self) -> None:
         waiter = asyncio.get_running_loop().create_future()
         with self._shutdown_lock:
+            if not self.running:
+                return
             self._shutdown_waiters.add(waiter)
 
         try:
