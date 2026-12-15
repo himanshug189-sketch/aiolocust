@@ -640,6 +640,46 @@ async def test_websocket_user(websocket_server, capteesys):
     assert_search(r" websocket.40[ ]+│[ ]+[20].*\(0.0%\)", output)
 
 
+async def test_websocket_user_stops_on_scale_down(websocket_server):
+    closed_while_running = asyncio.Event()
+    runner = None
+
+    async def handler(ws):
+        try:
+            async for _ in ws:
+                pass
+        finally:
+            if runner and runner.running:
+                closed_while_running.set()
+
+    url = await websocket_server(handler)
+
+    class MyUser(WebsocketUser):
+        async def receive(self):
+            async for _ in self.websocket:
+                pass
+
+        async def send(self):
+            while True:
+                await asyncio.sleep(0.01)
+
+    runner = Runner(
+        [MyUser],
+        host=url,
+        event_loops=1,
+        config={
+            "stages": [
+                {"duration": 0.2, "target": 1},
+                {"duration": 0.5, "target": 0},
+                {"duration": 0.3, "target": 0},
+            ]
+        },
+    )
+
+    await runner.run_test_async()
+    assert closed_while_running.is_set()
+
+
 @pytest.mark.parametrize(("user_count", "iterations", "event_loops"), [(1, 1, 1), (2, 1, 2), (4, 3, 2)])
 async def test_websocket_user_iteration_exit(websocket_server, capteesys, caplog, user_count, iterations, event_loops):
     received = asyncio.Queue()

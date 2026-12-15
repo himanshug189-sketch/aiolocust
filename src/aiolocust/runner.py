@@ -10,6 +10,7 @@ import sys
 import threading
 import time
 import warnings
+from concurrent.futures import Future
 from concurrent.futures import TimeoutError as FutureTimeoutError
 from datetime import datetime
 from pathlib import Path
@@ -206,6 +207,7 @@ class Runner:
         self.running_users: set[User] = set()
         self.futures: list[asyncio.Future] = []
         self.user_futures: dict[Any, asyncio.Future] = {}
+        self.user_stop_futures: dict[User, Future[None]] = {}
 
     async def stats_printer(self) -> None:
         first = True
@@ -245,6 +247,11 @@ class Runner:
 
         for waiter in waiters:
             waiter.get_loop().call_soon_threadsafe(notify, waiter)
+
+    async def wait_for_user_stop(self, user: User) -> None:
+        stop_future = self.user_stop_futures.get(user)
+        if stop_future is not None:
+            await asyncio.wrap_future(stop_future)
 
     async def wait_for_shutdown(self) -> None:
         waiter = asyncio.get_running_loop().create_future()
@@ -307,6 +314,8 @@ class Runner:
             if not self.running_users:
                 self.exit_code = 1
                 await self.shutdown("all users stopped after an error")
+        finally:
+            self.user_stop_futures.pop(user_instance, None)
 
     def signal_handler(self, signal: int, _frame) -> None:
         if not self.running:
@@ -329,6 +338,7 @@ class Runner:
         self.next_user_index += 1
         user = user_class(self)
         self.running_users.add(user)
+        self.user_stop_futures[user] = Future()
         fut = asyncio.run_coroutine_threadsafe(self.user_loop(user), worker.loop)
         self.futures.append(fut)  # type: ignore
         self.user_futures[user] = fut  # type: ignore
@@ -338,6 +348,9 @@ class Runner:
             return
         user = self.running_users.pop()
         user.running = False
+        stop_future = self.user_stop_futures.get(user)
+        if stop_future and not stop_future.done():
+            stop_future.set_result(None)
         # Prune completed or cancelled futures from the tracking list
         fut = self.user_futures.pop(user, None)
         if fut:

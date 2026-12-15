@@ -98,6 +98,7 @@ class WebsocketUser(User):
                 ]
                 if self.runner:
                     tasks.append(group.create_task(self.runner.wait_for_shutdown()))
+                    tasks.append(group.create_task(self.runner.wait_for_user_stop(self)))
                 _, pending = await asyncio.wait(
                     tasks,
                     return_when=asyncio.FIRST_COMPLETED,
