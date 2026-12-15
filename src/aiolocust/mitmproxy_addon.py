@@ -21,7 +21,7 @@ if extra_urls := os.getenv("LOCUST_EXTRA_IGNORED_URLS"):
 IGNORED_HEADERS = os.getenv(
     "LOCUST_IGNORED_HEADERS",
     # These are created by aiohttp automatically so they don't need to be in the script:
-    "user-agent,content-length,cookie,host",
+    "user-agent,content-length,cookie,host,authorization",
 ).split(",")
 if extra_headers := os.getenv("LOCUST_EXTRA_IGNORED_HEADERS"):
     IGNORED_HEADERS.extend(extra_headers.lower().split(","))  # headers are case-insensitive
