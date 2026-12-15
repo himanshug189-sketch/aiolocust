@@ -169,3 +169,37 @@ async def test_websocketuser_httpuser_combo_failures(websocket_server, http_serv
     assert len(spans) == 2
     assert spans[0].name == "websocket.connect"
     assert spans[1].name == "GET http://localhost:8081/"
+
+
+async def test_wss_connection_keeps_hostname_verification_enabled(monkeypatch):
+    from ssl import SSLContext
+
+    import aiolocust.users.websocket as websocket_module
+
+    captured = {}
+
+    async def fake_connect(url, **kwargs):
+        captured["ssl"] = kwargs["ssl"]
+        return object()
+
+    def create_ssl_context(protocol: int) -> SSLContext:
+        return SSLContext(protocol)
+
+    monkeypatch.setattr(
+        websocket_module.truststore,
+        "SSLContext",
+        create_ssl_context,
+    )
+    monkeypatch.setattr(websocket_module, "connect", fake_connect)
+
+    class BasicUser(WebsocketUser):
+        async def receive(self):
+            pass
+
+        async def send(self):
+            pass
+
+    user = BasicUser()
+    await user.connect("wss://localhost:443")
+
+    assert captured["ssl"].check_hostname is True

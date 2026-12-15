@@ -49,7 +49,6 @@ class WebsocketUser(User):
 
         if not ssl and url.startswith("wss://"):
             ssl = truststore.SSLContext(PROTOCOL_TLS_CLIENT)
-            ssl.check_hostname = False
 
         with tracer.start_as_current_span(
             "websocket.connect",
