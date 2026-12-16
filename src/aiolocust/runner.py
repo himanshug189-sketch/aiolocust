@@ -165,7 +165,9 @@ class Runner:
         self.requests: list[stats.StatsRowData]
         config = config or {}
 
-        self.forced_shutdown_timer = threading.Timer(config.get("shutdown_timeout", 30), shutdown_timeout)
+        self.shutdown_timeout = config.get("shutdown_timeout", 30)
+        self.shutdown_deadline: float | None = None
+        self.forced_shutdown_timer = threading.Timer(self.shutdown_timeout, shutdown_timeout)
         self.stats_print_interval = config.get("stats_print_interval", 2)
         if "stages" in config:
             self.stages = [Stage(**item) for item in config["stages"]]
@@ -225,6 +227,7 @@ class Runner:
 
         logger.info(f"Shutting down ({reason or 'no reason given'})")
         await events.shutdown_requested.fire(self)
+        self.shutdown_deadline = time.monotonic() + self.shutdown_timeout
         self.forced_shutdown_timer.start()
 
         with self._shutdown_lock:
@@ -386,8 +389,15 @@ class Runner:
 
         if self.running:  # if we exited the loop without a signal, we should still do a proper shutdown
             await self.shutdown("run_test loop exited - possibly due to an exception?")
-        end_time = time.time()
         stats_printer_task.cancel()
+
+        end_time = time.time()
+        drain_timeout = max(0.0, (self.shutdown_deadline or time.monotonic()) - time.monotonic() - 0.1)
+        if self.futures and drain_timeout:
+            await asyncio.wait(
+                [asyncio.wrap_future(future) for future in self.futures],
+                timeout=drain_timeout,
+            )
 
         rows = self.sf.collect_stats_rows(end_time)
         summary_table = self.sf.get_table(rows, True)

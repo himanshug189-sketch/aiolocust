@@ -12,7 +12,7 @@ from opentelemetry import trace
 from pyrate_limiter import Duration, Rate
 from utils import assert_search
 
-from aiolocust import User, _LimiterPortal, otel, rate_limit, tracer
+from aiolocust import User, _LimiterPortal, events, otel, rate_limit, stats, tracer
 from aiolocust.runner import LoopWorker, Runner, Stage, desired_user_count_stage_index_reset_stats
 from aiolocust.users.http import HttpUser, LocustClientSession
 from aiolocust.users.websocket import WebsocketUser
@@ -151,6 +151,63 @@ async def test_concurrent_shutdown_calls(monkeypatch):
         runner.forced_shutdown_timer.cancel()
 
 
+
+async def test_final_report_waits_for_in_flight_user(http_server, monkeypatch):
+    release_user = threading.Event()
+    user_started = threading.Event()
+    drain_started = asyncio.Event()
+    final_snapshot_saw_pending_user = None
+
+    class TestUser(HttpUser):
+        async def run(self):
+            user_started.set()
+            await asyncio.to_thread(release_user.wait)
+            async with self.client.get("http://localhost:8081/") as resp:
+                pass
+
+    runner = Runner([TestUser], duration=1, event_loops=1)
+    original_collect = stats.StatsFormatter.collect_stats_rows
+
+    def collect_stats_rows(formatter, current_time):
+        nonlocal final_snapshot_saw_pending_user
+        if not runner.running:
+            final_snapshot_saw_pending_user = any(not future.done() for future in runner.futures)
+            rows = original_collect(formatter, current_time)
+            release_user.set()
+            return rows
+        return original_collect(formatter, current_time)
+
+    original_wait = asyncio.wait
+
+    async def wait_for_drain(*args, **kwargs):
+        drain_started.set()
+        return await original_wait(*args, **kwargs)
+
+    async def fire_shutdown_event(_runner):
+        pass
+
+    async def release_after_drain_starts():
+        await drain_started.wait()
+        await asyncio.sleep(1.2)
+        release_user.set()
+
+    monkeypatch.setattr(stats.StatsFormatter, "collect_stats_rows", collect_stats_rows)
+    monkeypatch.setattr(events.shutdown_requested, "fire", fire_shutdown_event)
+    monkeypatch.setattr(asyncio, "wait", wait_for_drain)
+
+    try:
+        release_task = asyncio.create_task(release_after_drain_starts())
+        run_task = asyncio.create_task(runner.run_test_async())
+        started = await asyncio.to_thread(user_started.wait, 5)
+        assert started, "User did not start its in-flight iteration"
+        await run_task
+        await release_task
+    finally:
+        release_user.set()
+
+    assert final_snapshot_saw_pending_user is False
+    assert runner.total_stats.count == 1
+
 def test_iterations(http_server, capteesys):
     class TestUser(HttpUser):
         async def run(self):
@@ -266,7 +323,7 @@ def test_reset_stats(http_server, caplog, capteesys):
 
     out, err = capteesys.readouterr()
     line = out.splitlines()[-1]
-    assert_search(r" Total .* (?:18|19|20|21|22) .* \(0.0%\)", line)
+    assert_search(r" Total .* (?:2[5-9]|30) .* \(0.0%\)", line)
     match = re.search(r"(\d*\.?\d+)/s $", line)
     assert match
     assert float(match.group(1)) >= 9.0
