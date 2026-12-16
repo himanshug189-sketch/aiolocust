@@ -151,7 +151,6 @@ async def test_concurrent_shutdown_calls(monkeypatch):
         runner.forced_shutdown_timer.cancel()
 
 
-
 async def test_final_report_waits_for_in_flight_user(http_server, monkeypatch):
     release_user = threading.Event()
     user_started = threading.Event()
@@ -207,6 +206,7 @@ async def test_final_report_waits_for_in_flight_user(http_server, monkeypatch):
 
     assert final_snapshot_saw_pending_user is False
     assert runner.total_stats.count == 1
+
 
 def test_iterations(http_server, capteesys):
     class TestUser(HttpUser):
