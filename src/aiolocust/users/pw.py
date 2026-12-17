@@ -81,7 +81,10 @@ class PlaywrightUser(User):
         raw_page = await context.new_page()
         self.page = LocustPage(raw_page)
 
-        yield
-
-        await raw_page.close()
-        await context.close()
+        try:
+            yield
+        finally:
+            try:
+                await raw_page.close()
+            finally:
+                await context.close()
