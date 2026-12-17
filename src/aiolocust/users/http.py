@@ -263,3 +263,6 @@ class LocustClientSession(ClientSession):
 
     def delete(self, url, *, name=None, **kwargs) -> LocustRequestContextManager:
         return LocustRequestContextManager(name, super().delete(url, **kwargs))
+
+    def request(self, method, url, *, name=None, **kwargs) -> LocustRequestContextManager:
+        return LocustRequestContextManager(name, super().request(method, url, **kwargs))

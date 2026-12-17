@@ -62,6 +62,18 @@ async def test_name(httpserver: HTTPServer):
         await _(client)
 
 
+async def test_generic_request_is_instrumented(httpserver: HTTPServer):
+    httpserver.expect_request("/").respond_with_data("")
+
+    async with LocustClientSession() as client:
+        async with client.request("GET", httpserver.url_for("/")) as resp:
+            assert resp.status == 200
+
+    assert len(requests) == 1
+    assert requests[0].name.endswith("/")
+    assert requests[0].error is None
+
+
 async def test_hard_fails_raise_and_log():
     async def _(client: LocustClientSession):
         with pytest.raises(ClientConnectorError):
