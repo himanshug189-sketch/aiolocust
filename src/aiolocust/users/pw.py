@@ -67,7 +67,6 @@ class PlaywrightUser(User):
                     "--hide-scrollbars",
                     "--disable-notifications",
                     "--disable-logging",
-                    "--ignore-certificate-errors",
                     "--no-first-run",
                     "--disable-audio-output",
                     "--disable-canvas-aa",
